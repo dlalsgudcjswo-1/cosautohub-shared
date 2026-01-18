@@ -1,0 +1,32 @@
+# --- Secrets / local env (DO NOT COMMIT) ---
+.env
+apps/*/.env
+
+# Keep examples
+!.env.example
+!apps/*/.env.example
+
+# Server-only compose override
+docker-compose.secrets.yml
+# (allow the example file)
+!docker-compose.secrets.example.yml
+
+# Cloudflare Tunnel credentials (if you use locally-managed tunnels)
+cloudflared/*.json
+cloudflared/*.pem
+cloudflared/*.crt
+cloudflared/*.key
+.cloudflared/
+
+# --- Node ---
+**/node_modules/
+
+# --- Logs ---
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# --- OS ---
+.DS_Store

@@ -1,0 +1,585 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum CollectorRunType {
+  GLOBAL
+  PERSONAL
+  CUSTOM
+}
+
+enum CollectorRunStatus {
+  RUNNING
+  SUCCEEDED
+  FAILED
+}
+
+// STEP03: Keyword metadata
+enum KeywordType {
+  DICTIONARY
+  STAT
+}
+
+enum KeywordCategory {
+  INGREDIENT
+  EFFICACY
+  ISSUE
+  PRODUCT_TYPE
+  AUDIENCE
+  BRAND
+  OTHER
+}
+
+
+enum LexiconStatus {
+  APPROVED
+  BLOCKED
+  PENDING
+}
+
+enum CandidateStatus {
+  APPROVED
+  BLOCKED
+  PENDING
+}
+
+enum PromoPlatform {
+  INSTAGRAM
+  X
+  YOUTUBE
+  BLOG
+  OTHER
+}
+
+enum PromoPostSource {
+  MANUAL
+  SYNC
+}
+
+model User {
+  id                 String   @id @default(cuid())
+  email              String   @unique
+  passwordHash       String
+  name               String?
+  onboardingComplete Boolean  @default(false)
+
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  profile            UserProfile?
+  contentItems       ContentItem[]
+  collectorRuns      CollectorRun[]
+  collections        UserCollection[]
+  searchRuns         SearchRun[]
+  searchCursors     SearchCursor[]
+  items              Item[]
+  itemAnalyses       ItemAnalysis[]
+  detailPageAnalyses DetailPageAnalysis[]
+  promoPosts         PromoPost[]
+  promoPostAnalyses  PromoPostAnalysis[]
+  salesDailyMetrics  SalesDailyMetric[]
+  marketingDiagnoses MarketingDiagnosis[]
+}
+
+model UserProfile {
+  id                 String   @id @default(cuid())
+  userId             String   @unique
+  user               User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  brandName          String?
+  keywords           Json?
+  category           Json?
+  targetIssues       Json?
+  targetAudience     String?
+  snsLinks           Json?
+
+  productName        String?
+  productCategory    String?
+  productIngredients String?
+  productFeatures    String?
+
+  salesChannels      Json?
+  referenceBrand     String?
+  referenceBrandLink String?
+
+  goals              Json?
+  customGoal         String?
+
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+}
+
+model UserCollection {
+  id          String   @id @default(cuid())
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  name        String
+  queries     Json?
+  sources     Json?
+  targetCount Int     @default(20)
+  enabled     Boolean @default(true)
+
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  items       ContentItem[]
+  runs        CollectorRun[]
+
+  @@index([userId, createdAt])
+  @@index([enabled])
+}
+
+model ContentItem {
+  id           String   @id @default(cuid())
+  // uid retained for backward compatibility.
+  // STEP02 dedupe/upsert uses URL as the primary identity when available.
+  uid          String   @unique
+  userId       String?
+  user         User?    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  collectionId String?
+  collection   UserCollection? @relation(fields: [collectionId], references: [id], onDelete: Cascade)
+
+  searchRunId  String?
+  searchRun    SearchRun? @relation(fields: [searchRunId], references: [id], onDelete: Cascade)
+
+  source       String
+  title        String
+  summary      String?
+  // URL is the primary identity for STEP02 upsert/dedupe.
+  // Nullable for edge cases without a stable URL.
+  url          String?  @unique
+  query        String?
+  // occurredAt (게시시각). In STEP02 ingest, parsing failures fallback to collectedAt
+  // and the fallback fact is recorded in RawItem.meta.
+  publishedAt  DateTime?
+  collectedAt  DateTime @default(now())
+  contentText  String?
+  raw          Json?
+
+  rawItemId    String?
+  rawItem      RawItem? @relation(fields: [rawItemId], references: [id], onDelete: SetNull)
+
+  keywords     ContentKeyword[]
+  influencerMaps InfluencerContentMap[]
+
+  @@index([userId, collectedAt])
+  @@index([collectionId, collectedAt])
+  @@index([searchRunId, collectedAt])
+  @@index([source, collectedAt])
+}
+
+// STEP02: Raw source-of-truth row (원천). One row per URL.
+model RawItem {
+  id            String   @id @default(cuid())
+  url           String   @unique
+  primarySource String
+  // Keep a small history of observed sources, as JSON array.
+  sources       Json?
+
+  title         String?
+  snippet       String?
+  contentText   String?
+
+  occurredAt    DateTime
+  fetchedAt     DateTime @default(now())
+  meta          Json?
+  raw           Json
+
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  contents      ContentItem[]
+
+  @@index([occurredAt])
+  @@index([fetchedAt])
+}
+
+// STEP02: Dictionary-based keyword mapping.
+model ContentKeyword {
+  id        String   @id @default(cuid())
+  contentId String
+  content   ContentItem @relation(fields: [contentId], references: [id], onDelete: Cascade)
+  keyword   String
+  type      KeywordType @default(DICTIONARY)
+  category  KeywordCategory @default(OTHER)
+  weight    Float     @default(0)
+  createdAt DateTime @default(now())
+
+  @@unique([contentId, keyword])
+  @@index([keyword])
+  @@index([category])
+}
+
+// STEP02: Trend scaffolding (schema first).
+model Trend {
+  id               String   @id @default(cuid())
+  // Human-readable Korean label 중심의 key (UI/필터용)
+  trendKey         String   @unique
+  // Backward-compatible label (kept; equal to trendKey for now)
+  name             String
+  windowStart      DateTime?
+  windowEnd        DateTime?
+  score            Float?
+  // { "NAVER_NEWS": 12, "YOUTUBE": 4, ... }
+  sourcesBreakdown Json?
+
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  keywords         TrendKeyword[]
+}
+
+model TrendKeyword {
+  id        String   @id @default(cuid())
+  trendId   String
+  trend     Trend    @relation(fields: [trendId], references: [id], onDelete: Cascade)
+  keyword   String
+  weight    Float?
+  category  KeywordCategory @default(OTHER)
+  createdAt DateTime @default(now())
+
+  @@unique([trendId, keyword])
+  @@index([keyword])
+  @@index([category])
+}
+
+
+model KeywordLexicon {
+  id        String        @id @default(cuid())
+  canonical String        @unique
+  synonyms  Json?
+  category  KeywordCategory @default(OTHER)
+  status    LexiconStatus @default(PENDING)
+
+  createdAt DateTime      @default(now())
+  updatedAt DateTime      @updatedAt
+
+  @@index([status])
+  @@index([category])
+}
+
+model KeywordCandidate {
+  id           String         @id @default(cuid())
+  term         String
+  termHash     String         @unique
+
+  baseCount    Int            @default(0)
+  compareCount Int            @default(0)
+  surgeIndex   Int            @default(0)
+  platforms    Json?
+
+  llmKeep      Boolean?
+  llmReason    String?
+  normalized   String?
+  category     KeywordCategory @default(OTHER)
+  status       CandidateStatus @default(PENDING)
+
+  createdAt    DateTime       @default(now())
+  updatedAt    DateTime       @updatedAt
+
+  @@index([status])
+  @@index([llmKeep])
+  @@index([baseCount])
+  @@index([surgeIndex])
+}
+
+// STEP02: Influencer scaffolding (schema first).
+model Influencer {
+  id            String   @id @default(cuid())
+  platform      String
+  handle        String
+  displayName   String?
+  url           String?
+  followerCount Int?
+  avatarUrl     String?
+  // Optional channel/user metadata (primarily used for YouTube)
+  customUrl     String?
+  // NOTE: YouTube channel viewCount can exceed 2,147,483,647.
+  // Use BIGINT in Postgres (Prisma BigInt) to avoid INT4 overflow.
+  viewCount     BigInt? @db.BigInt
+  videoCount    Int?
+  lastSeenAt    DateTime?
+
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  contents      InfluencerContentMap[]
+
+  @@unique([platform, handle])
+  @@index([platform])
+}
+
+model InfluencerContentMap {
+  id           String   @id @default(cuid())
+  influencerId String
+  influencer   Influencer @relation(fields: [influencerId], references: [id], onDelete: Cascade)
+  contentId    String
+  content      ContentItem @relation(fields: [contentId], references: [id], onDelete: Cascade)
+  role         String?
+  createdAt    DateTime @default(now())
+
+  @@unique([influencerId, contentId])
+  @@index([contentId])
+}
+
+// STEP10: YouTube beauty relevance cache (lexicon + Gemini decisions).
+// - Prevents repeated Gemini calls for the same content fingerprint.
+// - Enables channel-level priors from stored decisions only (no extra YouTube API calls).
+model YoutubeBeautyRelevance {
+  id               String   @id @default(cuid())
+  fingerprint      String   @unique
+  channelId        String
+  videoId          String?
+  publishedAt      DateTime?
+  title            String?
+  beautyScore      Float?
+  keep             Boolean
+  reason           String?
+  normalizedTopics Json?
+  method           String?
+  model            String?
+
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  @@index([channelId, createdAt])
+  @@index([keep])
+}
+
+model CollectorRun {
+  id           String             @id @default(cuid())
+  type         CollectorRunType
+  status       CollectorRunStatus @default(RUNNING)
+
+  startedAt    DateTime @default(now())
+  finishedAt   DateTime?
+
+  userId       String?
+  user         User?    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  collectionId String?
+  collection   UserCollection? @relation(fields: [collectionId], references: [id], onDelete: Cascade)
+
+  searchRunId  String?
+  searchRun    SearchRun? @relation(fields: [searchRunId], references: [id], onDelete: Cascade)
+
+  meta         Json?
+  outputDir    String?
+
+  @@index([type, startedAt])
+  @@index([userId, startedAt])
+  @@index([collectionId, startedAt])
+}
+
+model SearchRun {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  query     String
+  sources   Json?
+  status    String   @default("RUNNING")
+  error     String?
+  inserted  Int      @default(0)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  items     ContentItem[]
+  collectorRuns CollectorRun[]
+
+  @@index([userId, createdAt])
+}
+
+// STEP12: Per-user search pagination cursor (avoid re-collecting the same pages)
+model SearchCursor {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // Normalized key of the query (trim+collapse spaces+lowercase)
+  queryKey  String
+  // Original query as last seen (for debugging/UI)
+  query     String?
+
+  // Source name (NAVER_NEWS / NAVER_BLOG / NAVER_SHOP / GOOGLE_CSE / YOUTUBE ...)
+  source    String
+
+  // Cursor payload (per source):
+  // - NAVER_* : { start: number }
+  // - GOOGLE_CSE: { pageStart: number }
+  // - YOUTUBE: { pageToken: string }
+  cursor    Json?
+  exhausted Boolean  @default(false)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([userId, source, queryKey])
+  @@index([userId, updatedAt])
+}
+
+// STEP06: Item analysis (아이템 분석)
+model Item {
+  id                       String   @id @default(cuid())
+  userId                   String
+  user                     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  productName              String
+  category                 String?
+  ingredientsOrFeaturesText String?
+  targetCustomer           String?
+  imageUrls                Json?
+
+  createdAt                DateTime @default(now())
+  updatedAt                DateTime @updatedAt
+
+  analyses                 ItemAnalysis[]
+
+  @@index([userId, createdAt])
+}
+
+model ItemAnalysis {
+  id                  String   @id @default(cuid())
+  userId              String
+  user                User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  itemId              String?
+  item                Item?    @relation(fields: [itemId], references: [id], onDelete: SetNull)
+
+  // Cache key: stable input hash (includes prompt version)
+  inputHash           String
+  promptVersion       String
+  model               String
+  // (MVP) store the user inputs for history/re-run UX (base64 image data is intentionally excluded)
+  input               Json?
+  result              Json
+  validationFailCount Int      @default(0)
+  latencyMs           Int?
+
+  createdAt           DateTime @default(now())
+
+  @@unique([userId, inputHash])
+  @@index([userId, createdAt])
+  @@index([itemId, createdAt])
+}
+
+// STEP07: Detail page analysis (상세페이지 분석)
+model DetailPageAnalysis {
+  id                  String   @id @default(cuid())
+  userId              String
+  user                User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // Cache key: stable input hash (includes prompt version)
+  inputHash           String
+  promptVersion       String
+  model               String
+  // store (sanitized) input for history/re-run
+  input               Json?
+  result              Json
+  validationFailCount Int      @default(0)
+  latencyMs           Int?
+
+  createdAt           DateTime @default(now())
+
+  @@unique([userId, inputHash])
+  @@index([userId, createdAt])
+}
+
+
+// STEP08: Promo posts + analysis (홍보 콘텐츠)
+
+model PromoPost {
+  id         String   @id @default(cuid())
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  source     PromoPostSource @default(MANUAL)
+  platform   PromoPlatform
+  postedAt   DateTime?
+  url        String?
+  externalId String? // SYNC일 때 사용
+
+  contentText String
+  hashtags    Json?   // ["내돈내산","추천템"] 같은 배열 (optional)
+  imageUrls   Json?   // 썸네일/이미지 URL 배열 (optional)
+  metrics     Json?   // {views, likes, comments} optional
+
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  analyses   PromoPostAnalysis[]
+
+  @@index([userId, createdAt])
+  @@index([userId, platform, createdAt])
+}
+
+model PromoPostAnalysis {
+  id                  String   @id @default(cuid())
+  userId              String
+  user                User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  postId              String
+  post                PromoPost @relation(fields: [postId], references: [id], onDelete: Cascade)
+
+  inputHash           String
+  promptVersion       String
+  model               String
+  input               Json?
+  result              Json
+  validationFailCount Int      @default(0)
+  latencyMs           Int?
+
+  createdAt           DateTime @default(now())
+
+  @@unique([userId, inputHash])
+  @@index([postId, createdAt])
+}
+
+// STEP09: Sales daily metrics + Home marketing diagnosis
+
+enum SalesChannel {
+  SMARTSTORE
+  OWN_MALL
+  COUPANG
+  OTHER
+}
+
+model SalesDailyMetric {
+  id          String       @id @default(cuid())
+  userId      String
+  user        User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  dateKey     String       // "YYYY-MM-DD" (TZ=Asia/Seoul)
+  channel     SalesChannel
+  ordersCount Int          @default(0)
+  revenue     Int?
+
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+
+  @@unique([userId, dateKey, channel])
+  @@index([userId, dateKey])
+}
+
+model MarketingDiagnosis {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  version   String
+  inputHash String
+  result    Json
+  model     String?
+
+  createdAt DateTime @default(now())
+
+  @@unique([userId, version, inputHash])
+  @@index([userId, createdAt])
+}
